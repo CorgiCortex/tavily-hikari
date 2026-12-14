@@ -1043,13 +1043,20 @@ impl TavilyProxy {
         Err(ProxyError::NoAvailableKeys)
     }
 
+    /// Picks the next rebalance HTTP key, skipping keys that already failed this tool call.
     pub(crate) async fn acquire_key_for_rebalance_mcp_http_call(
         &self,
+        excluded_key_ids: &[String],
     ) -> Result<ApiKeyLease, ProxyError> {
         if self.core_runtime().is_some() {
-            return self.core_key_lease(None);
+            let lease = self.core_key_lease(excluded_key_ids.last().map(String::as_str))?;
+            if excluded_key_ids.contains(&lease.id) {
+                return Err(ProxyError::NoAvailableKeys);
+            }
+            return Ok(lease);
         }
-        let ranked = self.store()?.list_mcp_session_candidate_key_ids().await?;
+        let mut ranked = self.store()?.list_mcp_session_candidate_key_ids().await?;
+        ranked.retain(|key_id| !excluded_key_ids.contains(key_id));
         if ranked.is_empty() {
             return Err(ProxyError::NoAvailableKeys);
         }

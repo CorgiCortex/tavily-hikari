@@ -775,6 +775,32 @@ impl KeyStore {
         Ok(exists)
     }
 
+    /// Drops this month's low-quota depletion once a fresh quota sync reports more than the
+    /// threshold again, so a key whose quota came back re-enters selection.
+    pub(crate) async fn clear_low_quota_depletion_if_recovered_pg(
+        &self,
+        key_id: &str,
+        threshold: i64,
+    ) -> Result<bool, ProxyError> {
+        let month_start = start_of_month(self.backend_time.now_utc()).timestamp();
+        let result = sqlx::query(
+            r#"
+            DELETE FROM core.api_key_low_quota_depletions d
+             USING core.api_keys k
+             WHERE d.key_id = $1
+               AND d.month_start = $2
+               AND k.id = d.key_id
+               AND k.quota_remaining > $3
+            "#,
+        )
+        .bind(key_id)
+        .bind(month_start)
+        .bind(threshold)
+        .execute(self.pg()?)
+        .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
     pub(crate) async fn record_low_quota_depletion_if_needed_pg(
         &self,
         key_id: &str,

@@ -216,14 +216,25 @@ impl TavilyProxy {
                     status,
                 );
 
-                let mut key_effect = self
-                    .reconcile_key_health(
+                // initialize / tools/list / notifications cost no credits and succeed even on a
+                // key with zero quota, so they prove nothing about quota and must not restore an
+                // exhausted key; only billable outcomes reconcile key health.
+                let non_billable_success = outcome.status == OUTCOME_SUCCESS
+                    && token_request_kind_billing_group_for_request(
+                        request.path.as_str(),
+                        Some(request.body.as_ref()),
+                    ) == "non_billable";
+                let mut key_effect = if non_billable_success {
+                    KeyEffect::none()
+                } else {
+                    self.reconcile_key_health(
                         &lease,
                         request.path.as_str(),
                         &outcome,
                         request.auth_token_id.as_deref(),
                     )
-                    .await?;
+                    .await?
+                };
                 if key_effect.code == KEY_EFFECT_NONE && outcome.status == OUTCOME_SUCCESS {
                     key_effect = self
                         .clear_transient_backoffs_after_success(
@@ -726,6 +737,10 @@ impl TavilyProxy {
         Bytes::from(format!("event: message\ndata: {payload}\n\n"))
     }
 
+    /// Rebalance `search / extract / crawl / map`: when the chosen key fails for a reason that
+    /// belongs to the key itself (quota exhausted or quarantined), the same tool call is replayed
+    /// on the next pool candidate. The key-level failure only reaches the MCP client once no other
+    /// key can serve the call. Every attempt keeps its own request/token log row.
     #[allow(clippy::too_many_arguments)]
     pub async fn proxy_rebalance_mcp_http_json_endpoint(
         &self,
@@ -743,19 +758,77 @@ impl TavilyProxy {
         upstream_operation: &str,
         client_ip: Option<&ClientIpInfo>,
     ) -> Result<ProxyResponse, ProxyError> {
-        let key_selection_started = std::time::Instant::now();
-        let lease = {
-            let _phase = crate::observability::begin_request_phase("key_selection");
-            self.acquire_key_for_rebalance_mcp_http_call().await?
-        };
-        crate::observability::global_metrics().record_http_phase_legacy(
-            display_path,
-            method.as_str(),
-            "success",
-            "key_selection",
-            key_selection_started.elapsed(),
-        );
+        let mut failed_key_ids: Vec<String> = Vec::new();
+        let mut last_key_failure: Option<ProxyResponse> = None;
+        loop {
+            let key_selection_started = std::time::Instant::now();
+            let selection = {
+                let _phase = crate::observability::begin_request_phase("key_selection");
+                self.acquire_key_for_rebalance_mcp_http_call(&failed_key_ids)
+                    .await
+            };
+            let lease = match (selection, last_key_failure.take()) {
+                (Ok(lease), _) => lease,
+                (Err(ProxyError::NoAvailableKeys), Some(response)) => return Ok(response),
+                (Err(err), _) => return Err(err),
+            };
+            crate::observability::global_metrics().record_http_phase_legacy(
+                display_path,
+                method.as_str(),
+                "success",
+                "key_selection",
+                key_selection_started.elapsed(),
+            );
+            let lease_id = lease.id.clone();
+            let (response, key_failure) = self
+                .proxy_rebalance_mcp_http_json_attempt(
+                    lease,
+                    usage_base,
+                    upstream_path,
+                    auth_token_id,
+                    method,
+                    display_path,
+                    original_request_body,
+                    original_headers,
+                    response_id,
+                    options.clone(),
+                    proxy_session_id,
+                    routing_subject_hash,
+                    upstream_operation,
+                    client_ip,
+                    (!failed_key_ids.is_empty()).then_some(REBALANCE_MCP_HTTP_KEY_FAILOVER_REASON),
+                )
+                .await?;
+            if !key_failure {
+                return Ok(response);
+            }
+            failed_key_ids.push(lease_id);
+            last_key_failure = Some(response);
+        }
+    }
 
+    /// One upstream attempt of a rebalance HTTP tool call on an already selected key. Returns the
+    /// MCP response and whether the failure is attributable to the key (quota exhausted or
+    /// quarantined), i.e. whether another key may still serve the same call.
+    #[allow(clippy::too_many_arguments)]
+    async fn proxy_rebalance_mcp_http_json_attempt(
+        &self,
+        lease: ApiKeyLease,
+        usage_base: &str,
+        upstream_path: &str,
+        auth_token_id: Option<&str>,
+        method: &Method,
+        display_path: &str,
+        original_request_body: &[u8],
+        original_headers: &HeaderMap,
+        response_id: Option<&Value>,
+        options: Value,
+        proxy_session_id: Option<&str>,
+        routing_subject_hash: Option<&str>,
+        upstream_operation: &str,
+        client_ip: Option<&ClientIpInfo>,
+        fallback_reason: Option<&str>,
+    ) -> Result<(ProxyResponse, bool), ProxyError> {
         let base = Url::parse(usage_base).map_err(|source| ProxyError::InvalidEndpoint {
             endpoint: usage_base.to_owned(),
             source,
@@ -842,6 +915,8 @@ impl TavilyProxy {
                     );
                 }
 
+                let key_failure = analysis.status == OUTCOME_QUOTA_EXHAUSTED
+                    || matches!(analysis.key_health_action, KeyHealthAction::Quarantine(_));
                 let mut key_effect = self
                     .reconcile_key_health(&lease, display_path, &analysis, auth_token_id)
                     .await?;
@@ -887,7 +962,7 @@ impl TavilyProxy {
                         proxy_session_id,
                         routing_subject_hash,
                         upstream_operation: Some(upstream_operation),
-                        fallback_reason: None,
+                        fallback_reason,
                         forwarded_headers: &sanitized_headers.forwarded,
                         dropped_headers: &sanitized_headers.dropped,
                         client_ip,
@@ -916,19 +991,22 @@ impl TavilyProxy {
                 );
                 let response_body = Self::wrap_rebalance_mcp_sse_message_body(&response_body);
 
-                Ok(ProxyResponse {
-                    status: StatusCode::OK,
-                    headers,
-                    body: response_body,
-                    api_key_id: Some(lease.id),
-                    request_log_id: Some(request_log_id),
-                    key_effect_code: key_effect.code,
-                    key_effect_summary: key_effect.summary,
-                    binding_effect_code: KEY_EFFECT_NONE.to_string(),
-                    binding_effect_summary: None,
-                    selection_effect_code: KEY_EFFECT_NONE.to_string(),
-                    selection_effect_summary: None,
-                })
+                Ok((
+                    ProxyResponse {
+                        status: StatusCode::OK,
+                        headers,
+                        body: response_body,
+                        api_key_id: Some(lease.id),
+                        request_log_id: Some(request_log_id),
+                        key_effect_code: key_effect.code,
+                        key_effect_summary: key_effect.summary,
+                        binding_effect_code: KEY_EFFECT_NONE.to_string(),
+                        binding_effect_summary: None,
+                        selection_effect_code: KEY_EFFECT_NONE.to_string(),
+                        selection_effect_summary: None,
+                    },
+                    key_failure,
+                ))
             }
             Err(err) => {
                 log_proxy_error(&lease.secret, method, display_path, None, &err);
@@ -975,19 +1053,22 @@ impl TavilyProxy {
                     HeaderValue::from_static("text/event-stream"),
                 );
                 let response_body = Self::wrap_rebalance_mcp_sse_message_body(&response_body);
-                Ok(ProxyResponse {
-                    status: StatusCode::OK,
-                    headers,
-                    body: response_body,
-                    api_key_id: Some(lease.id),
-                    request_log_id: Some(request_log_id),
-                    key_effect_code: KEY_EFFECT_NONE.to_string(),
-                    key_effect_summary: None,
-                    binding_effect_code: KEY_EFFECT_NONE.to_string(),
-                    binding_effect_summary: None,
-                    selection_effect_code: KEY_EFFECT_NONE.to_string(),
-                    selection_effect_summary: None,
-                })
+                Ok((
+                    ProxyResponse {
+                        status: StatusCode::OK,
+                        headers,
+                        body: response_body,
+                        api_key_id: Some(lease.id),
+                        request_log_id: Some(request_log_id),
+                        key_effect_code: KEY_EFFECT_NONE.to_string(),
+                        key_effect_summary: None,
+                        binding_effect_code: KEY_EFFECT_NONE.to_string(),
+                        binding_effect_summary: None,
+                        selection_effect_code: KEY_EFFECT_NONE.to_string(),
+                        selection_effect_summary: None,
+                    },
+                    false,
+                ))
             }
         }
     }
@@ -1011,7 +1092,7 @@ impl TavilyProxy {
         let key_selection_started = std::time::Instant::now();
         let lease = {
             let _phase = crate::observability::begin_request_phase("key_selection");
-            self.acquire_key_for_rebalance_mcp_http_call().await?
+            self.acquire_key_for_rebalance_mcp_http_call(&[]).await?
         };
         crate::observability::global_metrics().record_http_phase_legacy(
             display_path,

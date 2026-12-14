@@ -264,6 +264,15 @@ impl KeyStore {
         self.is_low_quota_depleted_this_month_pg(key_id).await
     }
 
+    pub(crate) async fn clear_low_quota_depletion_if_recovered(
+        &self,
+        key_id: &str,
+        threshold: i64,
+    ) -> Result<bool, ProxyError> {
+        self.clear_low_quota_depletion_if_recovered_pg(key_id, threshold)
+            .await
+    }
+
     pub(crate) async fn record_low_quota_depletion_if_needed(
         &self,
         key_id: &str,

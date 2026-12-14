@@ -2455,7 +2455,80 @@ impl TavilyProxy {
         self.store()?
             .record_quota_sync_sample(key_id, limit, remaining, now, source)
             .await?;
+        self.apply_quota_sync_key_health(key_id, remaining, source)
+            .await?;
         self.clear_transient_backoffs_after_success(key_id, source, None)
+            .await?;
+        Ok(())
+    }
+
+    /// Lets the synced Tavily quota drive key eligibility. A quota at or below the low-quota
+    /// threshold takes the key out of selection now, instead of waiting for an upstream 432 that a
+    /// client would see first. A quota back above the threshold (Tavily refills monthly) clears the
+    /// depletion and restores an exhausted key; the daily cold sync covers exhausted keys for this.
+    async fn apply_quota_sync_key_health(
+        &self,
+        key_id: &str,
+        remaining: i64,
+        source: &str,
+    ) -> Result<(), ProxyError> {
+        let threshold = self.low_quota_depletion_threshold;
+        let store = self.store()?;
+        let Some(secret) = store.fetch_api_key_secret(key_id).await? else {
+            return Ok(());
+        };
+        let before = store.fetch_key_state_snapshot(key_id).await?;
+        let (changed, operation_code, operation_summary, reason_code, reason_summary) =
+            if remaining <= threshold {
+                store
+                    .record_low_quota_depletion_if_needed(key_id, threshold)
+                    .await?;
+                (
+                    store.mark_quota_exhausted(&secret).await?,
+                    MAINTENANCE_OP_AUTO_MARK_EXHAUSTED,
+                    "自动标记为 exhausted",
+                    Some("quota_sync_low_quota".to_string()),
+                    "额度同步显示剩余额度不高于阈值",
+                )
+            } else {
+                store
+                    .clear_low_quota_depletion_if_recovered(key_id, threshold)
+                    .await?;
+                (
+                    store.restore_active_status(&secret).await?,
+                    MAINTENANCE_OP_AUTO_RESTORE_ACTIVE,
+                    "自动恢复为 active",
+                    None,
+                    "额度同步显示剩余额度已恢复",
+                )
+            };
+        if !changed {
+            return Ok(());
+        }
+        let after = store.fetch_key_state_snapshot(key_id).await?;
+        store
+            .insert_api_key_maintenance_record(ApiKeyMaintenanceRecord {
+                id: nanoid!(12),
+                key_id: key_id.to_string(),
+                source: MAINTENANCE_SOURCE_SYSTEM.to_string(),
+                operation_code: operation_code.to_string(),
+                operation_summary: operation_summary.to_string(),
+                reason_code,
+                reason_summary: Some(reason_summary.to_string()),
+                reason_detail: Some(format!(
+                    "source={source} quota_remaining={remaining} threshold={threshold}"
+                )),
+                request_log_id: None,
+                auth_token_log_id: None,
+                auth_token_id: None,
+                actor_user_id: None,
+                actor_display_name: None,
+                status_before: before.status,
+                status_after: after.status,
+                quarantine_before: before.quarantined,
+                quarantine_after: after.quarantined,
+                created_at: self.backend_time.now_ts(),
+            })
             .await?;
         Ok(())
     }

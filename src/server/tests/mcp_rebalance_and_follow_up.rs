@@ -3034,3 +3034,163 @@ use super::upstream_support_and_manual_jobs::*;
 
         let _ = std::fs::remove_file(db_path);
     }
+
+    #[tokio::test]
+    async fn mcp_rebalance_tools_call_fails_over_when_a_key_quota_is_exhausted() {
+        let db_path = temp_db_path("mcp-rebalance-quota-failover");
+        let db_str = db_path.to_string_lossy().to_string();
+        let exhausted_key = "tvly-rebalance-failover-exhausted";
+        let healthy_key = "tvly-rebalance-failover-healthy";
+        let hits_by_key: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let app = Router::new().route(
+            "/search",
+            post({
+                let hits_by_key = hits_by_key.clone();
+                move |Json(request_body): Json<Value>| {
+                    let hits_by_key = hits_by_key.clone();
+                    async move {
+                        let api_key = request_body["api_key"]
+                            .as_str()
+                            .expect("rebalance search carries api_key")
+                            .to_string();
+                        hits_by_key
+                            .lock()
+                            .expect("failover hits lock")
+                            .push(api_key.clone());
+                        if api_key == exhausted_key {
+                            return (
+                                StatusCode::from_u16(432).expect("432 status"),
+                                Json(json!({
+                                    "detail": {
+                                        "error": "This request exceeds your plan's set usage limit."
+                                    }
+                                })),
+                            );
+                        }
+                        (
+                            StatusCode::OK,
+                            Json(json!({
+                                "status": 200,
+                                "results": [],
+                                "usage": { "credits": 1 },
+                            })),
+                        )
+                    }
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app.into_make_service())
+                .await
+                .unwrap();
+        });
+        let upstream = format!("http://{}", upstream_addr);
+
+        let proxy = TavilyProxy::with_endpoint(
+            vec![exhausted_key.to_string(), healthy_key.to_string()],
+            &upstream,
+            &db_str,
+        )
+        .await
+        .expect("proxy created");
+        proxy
+            .set_system_settings(&tavily_hikari::SystemSettings {
+                request_rate_limit: request_rate_limit(),
+                auth_token_log_retention_days: tavily_hikari::AUTH_TOKEN_LOG_RETENTION_DAYS_DEFAULT,
+                mcp_session_affinity_key_count: 5,
+                rebalance_mcp_enabled: true,
+                rebalance_mcp_session_percent: 100,
+                api_rebalance_enabled: tavily_hikari::API_REBALANCE_ENABLED_DEFAULT,
+                api_rebalance_percent: tavily_hikari::API_REBALANCE_PERCENT_DEFAULT,
+                upstream_project_id_mode: tavily_hikari::UpstreamProjectIdMode::AccessToken,
+                upstream_project_id_fixed_value: String::new(),
+                upstream_mcp_user_agent: String::new(),
+                upstream_precise_reconciliation_enabled: true,
+                recharge_feature_enabled: true,
+                recharge_user_enabled: true,
+                admin_default_active_users_only: false,
+                user_blocked_key_base_limit: 7,
+                global_ip_limit: tavily_hikari::GLOBAL_IP_LIMIT_DEFAULT,
+                trusted_proxy_cidrs: tavily_hikari::TrustedClientIpSettings::default().trusted_proxy_cidrs,
+                trusted_client_ip_headers: tavily_hikari::TrustedClientIpSettings::default().trusted_client_ip_headers,
+                request_log_retention: tavily_hikari::default_request_log_retention_settings(),
+            })
+            .await
+            .expect("enable rebalance mcp");
+        let access_token = proxy
+            .create_access_token(Some("mcp-rebalance-quota-failover"))
+            .await
+            .expect("create access token");
+
+        let proxy_addr = spawn_proxy_server(proxy.clone(), upstream.clone()).await;
+        let url = format!(
+            "http://{}/mcp?tavilyApiKey={}",
+            proxy_addr, access_token.token
+        );
+        let client = Client::new();
+        let initialize = client
+            .post(&url)
+            .header("content-type", "application/json")
+            .header("mcp-protocol-version", "2025-03-26")
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": "failover-init",
+                "method": "initialize",
+                "params": { "protocolVersion": "2025-03-26", "capabilities": {} }
+            }))
+            .send()
+            .await
+            .expect("initialize request");
+        assert_eq!(initialize.status(), StatusCode::OK);
+        let proxy_session_id = initialize
+            .headers()
+            .get("mcp-session-id")
+            .and_then(|value| value.to_str().ok())
+            .expect("initialize response should expose mcp-session-id")
+            .to_string();
+
+        // LRU selection reaches the exhausted key within two calls whatever the initial order;
+        // neither call may surface the 432 to the client.
+        for call in 0..2 {
+            let search = client
+                .post(&url)
+                .header("content-type", "application/json")
+                .header("mcp-protocol-version", "2025-03-26")
+                .header("mcp-session-id", proxy_session_id.as_str())
+                .json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": format!("failover-search-{call}"),
+                    "method": "tools/call",
+                    "params": {
+                        "name": "tavily_search",
+                        "arguments": { "query": "quota failover" }
+                    }
+                }))
+                .send()
+                .await
+                .expect("rebalance search request");
+            assert_eq!(search.status(), StatusCode::OK);
+            let body = decode_sse_json_response(search).await;
+            assert_ne!(
+                body["result"]["isError"].as_bool(),
+                Some(true),
+                "a key-level 432 must fail over instead of reaching the client: {body}"
+            );
+        }
+
+        let hits = hits_by_key.lock().expect("failover hits lock").clone();
+        assert_eq!(
+            hits.iter().filter(|key| key.as_str() == exhausted_key).count(),
+            1,
+            "the exhausted key is tried once and then left out: {hits:?}"
+        );
+        assert_eq!(
+            hits.iter().filter(|key| key.as_str() == healthy_key).count(),
+            2,
+            "both calls are served by the healthy key: {hits:?}"
+        );
+
+        let _ = std::fs::remove_file(db_path);
+    }

@@ -1243,6 +1243,8 @@ pub const MCP_GATEWAY_MODE_REBALANCE: &str = "rebalance_http";
 pub const MCP_EXPERIMENT_VARIANT_CONTROL: &str = "control";
 pub const MCP_EXPERIMENT_VARIANT_REBALANCE: &str = "rebalance";
 pub const REBALANCE_MCP_HTTP_BACKOFF_SCOPE: &str = "rebalance_mcp_http";
+/// `fallback_reason` of a rebalance HTTP attempt replayed on another key after a key-level failure.
+pub const REBALANCE_MCP_HTTP_KEY_FAILOVER_REASON: &str = "key_failover";
 // Hard cap on the number of token→key affinity entries kept in memory to prevent
 // unbounded growth under churny traffic (many distinct tokens).
 const TOKEN_AFFINITY_MAX_ENTRIES: usize = 10_000;

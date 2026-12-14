@@ -17,19 +17,17 @@ impl KeyStore {
             SELECT id
             FROM core.api_keys
             WHERE deleted_at IS NULL
-              AND status <> $1
               AND NOT EXISTS (
                   SELECT 1
                   FROM core.api_key_quarantines aq
                   WHERE aq.key_id = api_keys.id AND aq.cleared_at IS NULL
               )
               AND (
-                quota_synced_at IS NULL OR quota_synced_at = 0 OR quota_synced_at < $2
+                quota_synced_at IS NULL OR quota_synced_at = 0 OR quota_synced_at < $1
             )
             ORDER BY CASE WHEN quota_synced_at IS NULL OR quota_synced_at = 0 THEN 0 ELSE 1 END, quota_synced_at ASC
             "#,
         )
-        .bind(STATUS_EXHAUSTED)
         .bind(threshold)
         .fetch_all(self.pg()?)
         .await?;

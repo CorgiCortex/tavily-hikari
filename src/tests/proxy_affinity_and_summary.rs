@@ -1556,6 +1556,70 @@ async fn list_keys_pending_quota_sync_skips_quarantined_keys() {
 }
 
 #[tokio::test]
+async fn quota_sync_marks_low_keys_exhausted_and_restores_refilled_keys() {
+    let db_path = temp_db_path("quota-sync-key-health");
+    let db_str = db_path.to_string_lossy().to_string();
+
+    let proxy = TavilyProxy::with_endpoint(
+        vec!["tvly-quota-sync-health".to_string()],
+        DEFAULT_UPSTREAM,
+        &db_str,
+    )
+    .await
+    .expect("proxy created");
+    let pool = proxy.key_store.pg().expect("pg pool");
+    let key_id: String = sqlx::query_scalar("SELECT id FROM api_keys WHERE api_key = $1")
+        .bind("tvly-quota-sync-health")
+        .fetch_one(pool)
+        .await
+        .expect("key id");
+    let status = |key_id: String| async move {
+        sqlx::query_scalar::<_, String>("SELECT status FROM api_keys WHERE id = $1")
+            .bind(key_id)
+            .fetch_one(pool)
+            .await
+            .expect("key status")
+    };
+
+    proxy
+        .record_quota_sync_result(&key_id, 1000, 0, "quota_sync")
+        .await
+        .expect("record empty quota");
+    assert_eq!(status(key_id.clone()).await, "exhausted");
+    assert!(
+        proxy
+            .key_store
+            .is_low_quota_depleted_this_month(&key_id)
+            .await
+            .expect("depletion lookup"),
+        "a synced zero quota takes the key out of selection before any 432"
+    );
+
+    // The daily cold sync keeps visiting exhausted keys so a monthly refill is noticed.
+    let pending = proxy
+        .list_keys_pending_quota_sync(-60)
+        .await
+        .expect("list pending keys");
+    assert_eq!(pending, vec![key_id.clone()]);
+
+    proxy
+        .record_quota_sync_result(&key_id, 1000, 900, "quota_sync")
+        .await
+        .expect("record refilled quota");
+    assert_eq!(status(key_id.clone()).await, "active");
+    assert!(
+        !proxy
+            .key_store
+            .is_low_quota_depleted_this_month(&key_id)
+            .await
+            .expect("depletion lookup"),
+        "a refilled quota clears this month's depletion"
+    );
+
+    let _ = std::fs::remove_file(db_path);
+}
+
+#[tokio::test]
 async fn list_keys_pending_hot_quota_sync_only_returns_recent_stale_keys() {
     let db_path = temp_db_path("quota-sync-hot-selection");
     let db_str = db_path.to_string_lossy().to_string();
