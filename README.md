@@ -258,6 +258,7 @@ the edge first.
 | `--db-path` / `PROXY_DB_PATH`                                                       | Directory anchor for the forwarded-proxy runtime (default `tavily_proxy.db`); no data is stored in a file.           |
 | `--log-format` / `RUNTIME_LOG_FORMAT`                                               | Runtime log formatter (`json` by default, `text` for fallback grep workflows).                                       |
 | `--low-quota-depletion-threshold` / `LOW_QUOTA_DEPLETION_THRESHOLD`                 | Remaining-credit threshold for keeping 432-exhausted upstream keys out of normal monthly pools (default `15`).       |
+| `--request-rate-limit` / `REQUEST_RATE_LIMIT`                                       | Raw requests per token or user in the rolling 5-minute window; replaces the stored setting at startup when set.      |
 | `--static-dir` / `WEB_STATIC_DIR`                                                   | Directory for static assets; auto-detected if `web/dist` exists.                                                     |
 | `--forward-auth-header` / `FORWARD_AUTH_HEADER`                                     | Request header that carries the authenticated user identity (e.g., `Remote-Email`).                                  |
 | `--forward-auth-admin-value` / `FORWARD_AUTH_ADMIN_VALUE`                           | Header value that grants admin privileges; leave empty to disable.                                                   |

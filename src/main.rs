@@ -177,6 +177,11 @@ struct Cli {
     )]
     low_quota_depletion_threshold: String,
 
+    /// Raw requests allowed per token or user in the rolling 5-minute window. When set, it
+    /// replaces the stored `requestRateLimit` system setting on every startup.
+    #[arg(long, env = "REQUEST_RATE_LIMIT", value_parser = clap::value_parser!(i64).range(1..))]
+    request_rate_limit: Option<i64>,
+
     /// Hosted API origin used to resolve registration IP geo metadata for imported API keys.
     #[arg(
         long,
@@ -442,6 +447,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "LOW_QUOTA_DEPLETION_THRESHOLD",
         ),
         health_readiness_grace_period: std::time::Duration::from_secs(90),
+        request_rate_limit: cli.request_rate_limit,
         database_url: if role.serves_control() {
             cli.database_url.clone()
         } else {
@@ -457,7 +463,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // offline snapshot defaults from has been opened.
         server::ProxyStartup::Core {
             upstream: cli.upstream.clone(),
-            options: proxy_options,
+            options: Box::new(proxy_options),
         }
     };
     let addr: SocketAddr = format!("{}:{}", cli.bind, cli.port).parse()?;

@@ -48,7 +48,7 @@ pub enum ProxyStartup {
     Ready(Box<TavilyProxy>),
     Core {
         upstream: String,
-        options: tavily_hikari::TavilyProxyOptions,
+        options: Box<tavily_hikari::TavilyProxyOptions>,
     },
 }
 
@@ -127,7 +127,7 @@ async fn serve_with_shutdown(
             let runtime = tavily_hikari::core::CoreRuntime::open(core_config)
                 .map_err(|error| format!("core state open failed: {error}"))?;
             let runtime_snapshot_revision = runtime.status().config_revision;
-            let proxy = TavilyProxy::for_core(&upstream, options, runtime.clone())
+            let proxy = TavilyProxy::for_core(&upstream, *options, runtime.clone())
                 .await
                 .map_err(|error| format!("core proxy shell unavailable: {error}"))?;
             tracing::info!(

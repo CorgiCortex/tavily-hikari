@@ -662,7 +662,13 @@ impl TavilyProxy {
             TokenRequestLimit::new(Some(key_store.clone()), backend_time.clone());
         let user_business_calls_1h_window =
             UserBusinessCalls1hWindow::new(Some(key_store.clone()), backend_time.clone());
-        let system_settings = key_store.get_system_settings().await?;
+        let mut system_settings = key_store.get_system_settings().await?;
+        if let Some(request_rate_limit) = options.request_rate_limit
+            && request_rate_limit != system_settings.request_rate_limit
+        {
+            system_settings.request_rate_limit = request_rate_limit;
+            system_settings = key_store.set_system_settings(&system_settings).await?;
+        }
         token_request_limit.set_request_limit(system_settings.request_rate_limit);
         let forward_proxy_clients = forward_proxy::ForwardProxyClientPool::new()?;
         let maintenance_runtime = MaintenanceRuntime::new(

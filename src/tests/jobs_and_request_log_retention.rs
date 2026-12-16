@@ -1173,6 +1173,36 @@ async fn request_log_retention_settings_clamp_days_to_max_and_reject_bad_thresho
 }
 
 #[tokio::test]
+async fn startup_request_rate_limit_replaces_stored_setting() {
+    let db_path = temp_db_path("startup-request-rate-limit");
+    let db_str = db_path.to_string_lossy().to_string();
+    let open = |request_rate_limit: Option<i64>| {
+        TavilyProxy::with_options(
+            Vec::<String>::new(),
+            DEFAULT_UPSTREAM,
+            &db_str,
+            TavilyProxyOptions {
+                request_rate_limit,
+                ..TavilyProxyOptions::from_database_path(&db_str)
+            },
+        )
+    };
+
+    let proxy = open(None).await.expect("proxy with stored setting");
+    assert_eq!(proxy.current_request_rate_limit(), request_rate_limit());
+    drop(proxy);
+
+    let proxy = open(Some(5000)).await.expect("proxy with managed limit");
+    assert_eq!(proxy.current_request_rate_limit(), 5000);
+    drop(proxy);
+
+    let proxy = open(None).await.expect("proxy reopened without override");
+    assert_eq!(proxy.current_request_rate_limit(), 5000);
+
+    let _ = std::fs::remove_file(db_path);
+}
+
+#[tokio::test]
 async fn request_log_retention_settings_default_max_days_uses_env_until_saved() {
     let lock = env_lock();
     let _lock = lock.lock().await;

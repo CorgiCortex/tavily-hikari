@@ -920,6 +920,9 @@ pub struct TavilyProxyOptions {
     pub forward_proxy_trace_url: Url,
     pub low_quota_depletion_threshold: i64,
     pub health_readiness_grace_period: Duration,
+    /// Deployment-managed `request_rate_limit` system setting. When set, startup writes it over
+    /// the stored value; `None` leaves the stored value in charge.
+    pub request_rate_limit: Option<i64>,
     /// PostgreSQL target for the already ported storage modules. `None` keeps the process
     /// fully on SQLite, which is the default until the cutover wave.
     pub database_url: Option<String>,
@@ -934,6 +937,7 @@ impl TavilyProxyOptions {
             forward_proxy_trace_url: default_forward_proxy_trace_url(),
             low_quota_depletion_threshold: low_quota_depletion_threshold_from_env(),
             health_readiness_grace_period: Duration::from_secs(90),
+            request_rate_limit: None,
             database_url: test_database_url_override(),
         }
     }
@@ -950,6 +954,7 @@ impl TavilyProxyOptions {
             forward_proxy_trace_url: default_forward_proxy_trace_url(),
             low_quota_depletion_threshold: low_quota_depletion_threshold_from_env(),
             health_readiness_grace_period: Duration::from_secs(90),
+            request_rate_limit: None,
             database_url: None,
         }
     }

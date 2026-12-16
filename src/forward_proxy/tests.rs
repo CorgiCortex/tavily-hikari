@@ -1416,6 +1416,7 @@ if __name__ == "__main__":
                     .expect("valid trace url"),
                 low_quota_depletion_threshold: LOW_QUOTA_DEPLETION_THRESHOLD_DEFAULT,
                 health_readiness_grace_period: Duration::from_secs(90),
+                request_rate_limit: None,
                 database_url: None,
             },
         )
@@ -1578,6 +1579,7 @@ if __name__ == "__main__":
                     .expect("valid trace url"),
                 low_quota_depletion_threshold: LOW_QUOTA_DEPLETION_THRESHOLD_DEFAULT,
                 health_readiness_grace_period: Duration::from_secs(90),
+                request_rate_limit: None,
                 database_url: None,
             },
         )
@@ -1626,6 +1628,7 @@ if __name__ == "__main__":
                     .expect("valid trace url"),
                 low_quota_depletion_threshold: LOW_QUOTA_DEPLETION_THRESHOLD_DEFAULT,
                 health_readiness_grace_period: Duration::from_secs(90),
+                request_rate_limit: None,
                 database_url: None,
             },
         )
@@ -1676,6 +1679,7 @@ if __name__ == "__main__":
                     .expect("valid trace url"),
                 low_quota_depletion_threshold: LOW_QUOTA_DEPLETION_THRESHOLD_DEFAULT,
                 health_readiness_grace_period: Duration::from_secs(90),
+                request_rate_limit: None,
                 database_url: Some(database_url),
             },
         )
@@ -1778,6 +1782,7 @@ if __name__ == "__main__":
                     .expect("valid trace url"),
                 low_quota_depletion_threshold: LOW_QUOTA_DEPLETION_THRESHOLD_DEFAULT,
                 health_readiness_grace_period: Duration::from_secs(90),
+                request_rate_limit: None,
                 database_url: None,
             },
         )
@@ -1861,6 +1866,7 @@ if __name__ == "__main__":
                     .expect("valid trace url"),
                 low_quota_depletion_threshold: LOW_QUOTA_DEPLETION_THRESHOLD_DEFAULT,
                 health_readiness_grace_period: Duration::from_secs(0),
+                request_rate_limit: None,
                 database_url: None,
             },
         )
@@ -1905,6 +1911,7 @@ if __name__ == "__main__":
                     .expect("valid trace url"),
                 low_quota_depletion_threshold: LOW_QUOTA_DEPLETION_THRESHOLD_DEFAULT,
                 health_readiness_grace_period: Duration::from_secs(0),
+                request_rate_limit: None,
                 database_url: None,
             },
         )
@@ -2075,6 +2082,7 @@ if __name__ == "__main__":
                     .expect("valid trace url"),
                 low_quota_depletion_threshold: LOW_QUOTA_DEPLETION_THRESHOLD_DEFAULT,
                 health_readiness_grace_period: Duration::from_secs(90),
+                request_rate_limit: None,
                 database_url: None,
             },
         )
@@ -2149,6 +2157,7 @@ if __name__ == "__main__":
                         .expect("valid trace url"),
                     low_quota_depletion_threshold: LOW_QUOTA_DEPLETION_THRESHOLD_DEFAULT,
                     health_readiness_grace_period: Duration::from_secs(90),
+                    request_rate_limit: None,
                     database_url: None,
                 },
             )
