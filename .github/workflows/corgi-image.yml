@@ -1,7 +1,9 @@
 name: Corgi Image
 # CorgiCortex fork: build the server image from corgi/release and push it to
-# ghcr.io/corgicortex/tavily-hikari. Deployment is pinned by hand in Qortex-GitOps
-# (services/tavily-hikari). The migrator (s2pg) is used unmodified from upstream releases.
+# ghcr.io/corgicortex/tavily-hikari. Shanghai argocd-image-updater writes the newest
+# <YYYYMMDDHHMMSS>-<sha7> tag back to Qortex-GitOps (services/tavily-hikari), so only
+# corgi/release may produce that format; manual runs on other refs get a dev- prefix.
+# The migrator (s2pg) is used unmodified from upstream releases.
 on:
   push:
     branches: [corgi/release]
@@ -27,7 +29,10 @@ jobs:
         run: |
           set -euo pipefail
           sha=$(git rev-parse --short=7 HEAD)
-          echo "tag=$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y%m%d%H%M%S)-${sha}" >> "$GITHUB_OUTPUT"
+          tag="$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y%m%d%H%M%S)-${sha}"
+          # 只有 corgi/release 的构建会被 image-updater 自动上线，其他分支加前缀避开匹配
+          [ "$GITHUB_REF" = refs/heads/corgi/release ] || tag="dev-${tag}"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
           echo "version=$(cat VERSION)+corgi.${sha}" >> "$GITHUB_OUTPUT"
 
       - uses: oven-sh/setup-bun@v2
